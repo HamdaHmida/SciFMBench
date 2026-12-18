@@ -29,6 +29,7 @@ What it does
 Usage
 -----
     python3 -m engine.test_models --model MPP
+    python3 -m engine.test_models --model DPOT
     python3 -m engine.test_models --list-models   # show what's registered
 
 Exit code: 0 on PASS, 1 on FAIL.
@@ -50,7 +51,7 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from core.base_model import available_models, get_model  # noqa: E402
+from core.base_model import CanonicalSample, available_models, get_model  # noqa: E402
 from data.synthetic import canonical_to_native, make_canonical_sample  # noqa: E402
 
 
@@ -89,13 +90,29 @@ _CANON_SHAPE_OVERRIDES: Dict[str, Dict[str, int]] = {
     "FactFormer": {"B": 4, "Nx": 32, "Ny": 32, "T": 4, "C": 2},
     # OFormer is mesh-free with coordinate attention; use smaller dims
     "OFormer": {"B": 4, "Nx": 32, "Ny": 32, "T": 4, "C": 2},
+    # DPOT runs AFNO2D over patched (B, Nx, Ny, T, C) grids; use smaller
+    # dims so the CPU smoke test finishes quickly across 2 batches.
+    "DPOT": {"B": 8, "Nx": 32, "Ny": 32, "T": 4, "C": 2},
+    # GPhyT (GPT_S) runs a spatiotemporal transformer over (B, T, Nx, Ny, C);
+    # use smaller dims so the CPU smoke test finishes quickly.
+    "GPhyT": {"B": 4, "Nx": 32, "Ny": 32, "T": 4, "C": 2},
+    # Poseidon (ScOT) runs a SwinV2 encoder-decoder over square 2D grids;
+    # use smaller dims so the CPU smoke test finishes quickly.
+    "Poseidon": {"B": 4, "Nx": 32, "Ny": 32, "T": 4, "C": 2},
+    # FFNO runs factorized spectral convolutions over (B, Nx, Ny, 6).
+    "FFNO": {"B": 4, "Nx": 32, "Ny": 32, "T": 4, "C": 2},
+    # CNO runs band-limited U-Net convolutions over square 2D grids.
+    "CNO": {"B": 4, "Nx": 32, "Ny": 32, "T": 4, "C": 2},
 }
 
 
 def _canon_shape_for(model_name: str) -> Dict[str, int]:
-    return _CANON_SHAPE_OVERRIDES.get(
-        model_name, {"B": CANON_B, "Nx": CANON_NX, "Ny": CANON_NY, "T": CANON_T, "C": CANON_C}
-    )
+    if model_name in _CANON_SHAPE_OVERRIDES:
+        shape = dict(_CANON_SHAPE_OVERRIDES[model_name])
+        if model_name in ("DPOT", "GPhyT", "Poseidon", "FFNO", "CNO"):
+            shape["C"] = CANON_C
+        return shape
+    return {"B": CANON_B, "Nx": CANON_NX, "Ny": CANON_NY, "T": CANON_T, "C": CANON_C}
 
 
 # --- per-model default config --------------------------------------------
@@ -117,6 +134,83 @@ _DEFAULT_CFG: Dict[str, Dict[str, Any]] = {
         # args (W, W, bcs). That's a latent vendored bug we can't patch.
         # Use "rel" (the upstream YAML default) which works correctly.
         "bias_type": "rel",
+    },
+    "DPOT": {
+        # Small smoke-test config for DPOTNet. `embed_dim` must be divisible
+        # by 8 (for GroupNorm) and by `n_blocks` (for AFNO2D). `img_size`,
+        # `in_channels`, `out_channels`, and `in_timesteps` are synced with
+        # the canonical shape inside `_check_build`.
+        "img_size": 32,
+        "patch_size": 4,
+        "mixing_type": "afno",
+        "in_channels": CANON_C,
+        "out_channels": CANON_C,
+        "in_timesteps": 4,
+        "out_timesteps": 1,
+        "n_blocks": 4,
+        "embed_dim": 64,
+        "out_layer_dim": 16,
+        "depth": 2,
+        "modes": 4,
+        "mlp_ratio": 1.0,
+        "n_cls": 12,
+        "normalize": False,
+        "act": "gelu",
+        "time_agg": "exp_mlp",
+    },
+    "GPhyT": {
+        # Smoke-test config for GPhyT (GPT_S). `img_size` and `input_channels`
+        # are synced with the canonical shape inside `_check_build`.
+        "architecture": "gphyt",
+        "model_size": "GPT_S",
+        "img_size": (4, 32, 32),
+        "input_channels": CANON_C,
+        "patch_size": (1, 8, 8),
+        "att_mode": "full",
+        "pos_enc_mode": "rope",
+        "use_derivatives": True,
+        "integrator": "Euler",
+        "tokenizer_mode": "linear",
+        "detokenizer_mode": "linear",
+    },
+    "Poseidon": {
+        # Small smoke-test config for ScOT (Poseidon).
+        "image_size": 32,
+        "patch_size": 4,
+        "embed_dim": 32,
+        "depths": [2, 2],
+        "num_heads": [2, 4],
+        "skip_connections": [1, 0],
+        "window_size": 4,
+        "mlp_ratio": 2.0,
+        "residual_model": "convnext",
+        "use_conditioning": True,
+        "p": 2,
+    },
+    "FFNO": {
+        # Small smoke-test config for FFNO.
+        "input_dim": 6,
+        "modes_x": 8,
+        "modes_y": 8,
+        "width": 32,
+        "n_layers": 2,
+        "factor": 2,
+        "n_ff_layers": 2,
+        "share_weight": True,
+        "ff_weight_norm": True,
+        "layer_norm": False,
+    },
+    "CNO": {
+        # Small smoke-test config for CNO_time (pure PyTorch LReLu_torch).
+        "in_size": 32,
+        "N_layers": 2,
+        "N_res": 1,
+        "N_res_neck": 2,
+        "channel_multiplier": 16,
+        "latent_lift_proj_dim": 16,
+        "activation": "cno_lrelu_torch",
+        "is_att": False,
+        "is_time": 4,
     },
     "KAN": {
         # KAN adapter treats the whole (T, C, Nx, Ny) window as a flat
@@ -182,6 +276,11 @@ def _default_cfg_for(model_name: str, channels: int) -> Dict[str, Any]:
     return cfg
 
 
+def _as_canonical_sample(sample: Any) -> CanonicalSample:
+    """Wrap a raw canonical tensor `(B, Nx, Ny, T, C)` in a `CanonicalSample` if needed."""
+    return sample if isinstance(sample, CanonicalSample) else CanonicalSample(fields=sample)
+
+
 # --- adequacy checks ------------------------------------------------------
 
 
@@ -207,6 +306,16 @@ def _check_build(model_name: str, shape: Dict[str, int]) -> tuple[CheckResult, A
         if model_name == "KANConv":
             cfg["in_channels"] = shape["C"]
             cfg["out_channels"] = shape["C"]
+        # DPOT reads `img_size`, `in_channels`, `out_channels`, and `in_timesteps`.
+        if model_name == "DPOT":
+            cfg["img_size"] = shape["Nx"]
+            cfg["in_channels"] = shape["C"]
+            cfg["out_channels"] = shape["C"]
+            cfg["in_timesteps"] = shape["T"]
+        # GPhyT reads `img_size=(T, Nx, Ny)` and `input_channels=C`.
+        if model_name == "GPhyT":
+            cfg["img_size"] = (shape["T"], shape["Nx"], shape["Ny"])
+            cfg["input_channels"] = shape["C"]
         model = get_model(model_name).build(cfg)
         return CheckResult("build", True, f"params={model.num_parameters():,}"), model
     except Exception as e:
@@ -225,14 +334,30 @@ def _check_forward_shape(model, shape: Dict[str, int]) -> CheckResult:
                 bcs=torch.zeros(1, 2, dtype=torch.long),
             )
         sample = make_canonical_sample(B=1, Nx=Nx, Ny=Ny, T=T, C=C, seed=SEED)
-        native_in = canonical_to_native(sample)  # (T, 1, C, Nx, Ny)
-        with torch.no_grad():
-            y_native = model.forward(native_in)
-        # Expected native output for the framework's "single-step" contract:
-        # (B=1, C, Nx, Ny). Adapters whose vendored model changes the spatial
-        # dims (e.g. KANConv with stride>1) would need a different check; for
-        # the default configs we ship here, output shape == input shape.
-        expected = (1, C, Nx, Ny)
+
+        if model.metadata.name == "DPOT":
+            # DPOT's native layout is already (B, Nx, Ny, T, C) -> (B, Nx, Ny, T_out, C).
+            native_in = model.from_canonical(_as_canonical_sample(sample))
+            with torch.no_grad():
+                y_native = model.forward(native_in)
+            t_out = int(getattr(model.native_model, "out_timesteps", 1))
+            expected = (1, Nx, Ny, t_out, C)
+        elif model.metadata.name == "GPhyT":
+            # GPhyT's native layout is (B, T, Nx, Ny, C) -> (B, 1, Nx, Ny, C).
+            native_in = model.from_canonical(_as_canonical_sample(sample))
+            with torch.no_grad():
+                y_native = model.forward(native_in)
+            expected = (1, 1, Nx, Ny, C)
+        else:
+            native_in = canonical_to_native(sample)  # (T, 1, C, Nx, Ny)
+            with torch.no_grad():
+                y_native = model.forward(native_in)
+            # Expected native output for the framework's "single-step" contract:
+            # (B=1, C, Nx, Ny). Adapters whose vendored model changes the spatial
+            # dims (e.g. KANConv with stride>1) would need a different check; for
+            # the default configs we ship here, output shape == input shape.
+            expected = (1, C, Nx, Ny)
+
         if tuple(y_native.shape) != expected:
             return CheckResult(
                 "forward_shape",
@@ -265,36 +390,52 @@ def _check_training(model, shape: Dict[str, int]) -> tuple[CheckResult, List[flo
     """Run 1 epoch over the random-data DataLoader; return (check, losses)."""
     try:
         B, Nx, Ny, T, C = shape["B"], shape["Nx"], shape["Ny"], shape["T"], shape["C"]
-        # Canonical data (B, Nx, Ny, T, C) -> permute to native (T, B, C, Nx, Ny).
         canon = make_canonical_sample(B=B, Nx=Nx, Ny=Ny, T=T, C=C, seed=SEED)
-        native = canonical_to_native(canon)        # (T, B, C, Nx, Ny)
-        # Build a (window, target) dataset in NATIVE layout.
-        # window: (T, B, C, Nx, Ny)  — what the model consumes
-        # target: (B, C, Nx, Ny)     — the last step it should hit
-        # We use the last frame of the window as the target.
-        per_sample_window = native.permute(1, 0, 2, 3, 4).contiguous()  # (B, T, C, Nx, Ny)
-        target = native[-1]  # (B, C, Nx, Ny)
-        dataset = TensorDataset(per_sample_window, target)
-        # Batch size: scale down for models with per-sample compute that
-        # scales with B*T*C*Nx*Ny (KAN) to keep memory bounded.
         bs = min(BATCH_SIZE, B)
-        loader = DataLoader(dataset, batch_size=bs, shuffle=False)
 
-        # Most adapters need a state_labels / bcs context for the forward call.
-        if hasattr(model, "set_inference_context"):
-            state_labels = list(range(C))
-            # bcs shape depends on the model; (B=1, 2) is the MPP convention.
-            bcs = torch.zeros(1, 2, dtype=torch.long)
-            model.set_inference_context(state_labels=state_labels, bcs=bcs)
+        if model.metadata.name == "DPOT":
+            # DPOT consumes (B, Nx, Ny, T, C) and predicts (B, Nx, Ny, T_out, C).
+            # Passing a sized DataLoader lets OneCycleLR compute steps_per_epoch.
+            t_out = int(getattr(model.native_model, "out_timesteps", 1))
+            canon_sample = _as_canonical_sample(canon)
+            x_native = model.from_canonical(canon_sample)  # (B, Nx, Ny, T, C)
+            target = canon_sample.fields[:, :, :, -t_out:, :].contiguous()
+            train_data = DataLoader(TensorDataset(x_native, target), batch_size=bs, shuffle=False)
+        elif model.metadata.name == "GPhyT":
+            # GPhyT consumes (B, T, Nx, Ny, C) and predicts (B, 1, Nx, Ny, C).
+            canon_sample = _as_canonical_sample(canon)
+            x_native = model.from_canonical(canon_sample)  # (B, T, Nx, Ny, C)
+            target = x_native[:, -1:, :, :, :].contiguous()  # (B, 1, Nx, Ny, C)
+            train_data = DataLoader(TensorDataset(x_native, target), batch_size=bs, shuffle=False)
+        else:
+            # Canonical data (B, Nx, Ny, T, C) -> permute to native (T, B, C, Nx, Ny).
+            native = canonical_to_native(canon)        # (T, B, C, Nx, Ny)
+            # Build a (window, target) dataset in NATIVE layout.
+            # window: (T, B, C, Nx, Ny)  — what the model consumes
+            # target: (B, C, Nx, Ny)     — the last step it should hit
+            # We use the last frame of the window as the target.
+            per_sample_window = native.permute(1, 0, 2, 3, 4).contiguous()  # (B, T, C, Nx, Ny)
+            target = native[-1]  # (B, C, Nx, Ny)
+            dataset = TensorDataset(per_sample_window, target)
+            loader = DataLoader(dataset, batch_size=bs, shuffle=False)
 
-        # Convert the DataLoader's per-batch layout back to what the model
-        # expects: each batch's window is (b, T, C, Nx, Ny) — we need to
-        # permute to (T, b, C, Nx, Ny) before calling model.forward().
-        def batch_iterator():
-            for w, t in loader:
-                # w: (b, T, C, Nx, Ny) -> (T, b, C, Nx, Ny)
-                w_native = w.permute(1, 0, 2, 3, 4).contiguous()
-                yield w_native, t
+            # Most adapters need a state_labels / bcs context for the forward call.
+            if hasattr(model, "set_inference_context"):
+                state_labels = list(range(C))
+                # bcs shape depends on the model; (B=1, 2) is the MPP convention.
+                bcs = torch.zeros(1, 2, dtype=torch.long)
+                model.set_inference_context(state_labels=state_labels, bcs=bcs)
+
+            # Convert the DataLoader's per-batch layout back to what the model
+            # expects: each batch's window is (b, T, C, Nx, Ny) — we need to
+            # permute to (T, b, C, Nx, Ny) before calling model.forward().
+            def batch_iterator():
+                for w, t in loader:
+                    # w: (b, T, C, Nx, Ny) -> (T, b, C, Nx, Ny)
+                    w_native = w.permute(1, 0, 2, 3, 4).contiguous()
+                    yield w_native, t
+
+            train_data = batch_iterator()
 
         cfg = {
             "epochs": EPOCHS,
@@ -302,7 +443,7 @@ def _check_training(model, shape: Dict[str, int]) -> tuple[CheckResult, List[flo
             "T": T,
             "device": "cpu",  # smoke test stays on CPU
         }
-        result = model.train(train_dataset=batch_iterator(), val_dataset=None, cfg=cfg, callbacks=None)
+        result = model.train(train_dataset=train_data, val_dataset=None, cfg=cfg, callbacks=None)
         losses = result.history.get("train_loss", [])
         if not losses:
             return CheckResult("train", False, "no losses recorded"), []
@@ -431,7 +572,7 @@ def _parse_args() -> argparse.Namespace:
         prog="engine.test_models",
         description="Smoke-test a registered SciFM adapter with random canonical data.",
     )
-    p.add_argument("--model", help="Registry id of the adapter (e.g. 'MPP').")
+    p.add_argument("--model", help="Registry id of the adapter (e.g. 'MPP', 'DPOT').")
     p.add_argument("--channels", type=int, default=CANON_C,
                    help=f"Number of channels in the synthetic data (default: {CANON_C}).")
     p.add_argument("--list-models", action="store_true",
@@ -452,6 +593,10 @@ def main() -> int:
     except ImportError:
         pass
     try:
+        import models.DPOT  # noqa: F401
+    except ImportError:
+        pass
+    try:
         import models.KAN  # noqa: F401
     except ImportError:
         pass
@@ -460,11 +605,27 @@ def main() -> int:
     except ImportError:
         pass
     try:
+        import models.OFormer  # noqa: F401
+    except ImportError:
+        pass
+    try:
         import models.my_model  # noqa: F401
     except ImportError:
         pass
     try:
-        import models.OFormer  # noqa: F401
+        import models.gphyt  # noqa: F401
+    except ImportError:
+        pass
+    try:
+        import models.Poseidon  # noqa: F401
+    except ImportError:
+        pass
+    try:
+        import models.FFNO  # noqa: F401
+    except ImportError:
+        pass
+    try:
+        import models.CNO  # noqa: F401
     except ImportError:
         pass
 

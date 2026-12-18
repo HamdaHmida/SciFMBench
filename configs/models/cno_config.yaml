@@ -1,0 +1,77 @@
+basic_config: &basic_config
+  # Framework / logging settings
+  use_writer: !!bool True
+  pretrained: !!bool False
+  dataset: ns2d
+
+  # CNO (Convolutional Neural Operator — time-conditioned CIN) architecture
+  in_dim: 4
+  out_dim: 4
+  in_size: 128                  # 128 x 128 spatial resolution
+  out_size: 1                   # 1 => matches in_size (128)
+  N_layers: 4                   # 4 encoder/decoder stages
+  N_res: 8                      # 8 residual blocks per level
+  N_res_neck: 8                 # 8 residual blocks in the bottleneck
+  channel_multiplier: 32
+  conv_kernel: 3
+  cutoff_den: 2.0001
+  filter_size: 6
+  lrelu_upsampling: 2
+  half_width_mult: 0.8
+  radial: !!bool False
+  batch_norm: !!bool True
+  expand_input: !!bool False
+  latent_lift_proj_dim: 64
+  add_inv: !!bool True
+  activation: cno_lrelu_torch   # pure-PyTorch filtered LReLU (or 'cno_lrelu' for custom CUDA op)
+  is_att: !!bool False
+
+  # Normalization & time conditioning
+  nl_dim: [2, 3]                # conditional instance normalization
+  is_time: 1                    # incorporate current timestep as conditioning feature
+  time_steps: 5
+  lead_time: 1.0
+
+  # Autoregressive training & loss
+  allowed: one                  # restrict to adjacent t -> t+1 transitions
+  p_loss: 1                     # relative L1 loss
+  normalized_loss: !!bool True  # per-sample normalized relative L1 averaged over batch
+
+  # Native training hyperparameters
+  epochs: 400
+  batch_size: 32
+  lr: 7.5e-4
+  lr_scheduler: step
+  scheduler_step: 15
+  scheduler_gamma: 0.98
+  weight_decay: 1.0e-6
+  grad_clip: 1.0
+
+  # Freezing flags
+  freeze_backbone: !!bool False
+  freeze_lift_proj: !!bool False
+
+
+finetune: &finetune
+  <<: *basic_config
+  pretrained: !!bool True
+  pretrained_ckpt_path: '/home/hamda/PhD_Thesis/weights/CNO_checkpoint.pt'
+  epochs: 100
+  batch_size: 32
+  lr: 1.0e-4
+  freeze_backbone: !!bool False
+  freeze_lift_proj: !!bool False
+
+
+frozen: &frozen
+  <<: *finetune
+  # Only lift / project layers are trainable
+  freeze_backbone: !!bool True
+  freeze_lift_proj: !!bool False
+
+
+less_frozen: &less_frozen
+  <<: *finetune
+  # Fine-tune bottleneck + lift / project
+  freeze_backbone: !!bool False
+  freeze_lift_proj: !!bool False

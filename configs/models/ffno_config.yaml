@@ -1,0 +1,62 @@
+basic_config: &basic_config
+  # Framework / logging settings
+  use_writer: !!bool True
+  pretrained: !!bool False
+  dataset: ns2d
+
+  # FFNO (Factorized Fourier Neural Operator) architecture
+  input_dim: 6                  # [Ux, Uy, P, Re, SDF, ValidMask] (+2 normalized x,y coords added internally)
+  output_dim: 3                 # [Ux, Uy, P]
+  width: 64
+  n_layers: 5                   # 5-layer high-capacity F-FNO
+  modes_x: 32                   # drop half of higher-freq modes (16 for 64x64, 32 for 128x128)
+  modes_y: 32                   # drop half of higher-freq modes (16 for 64x64, 32 for 128x128)
+  factor: 4
+  n_ff_layers: 2                # 2-layer pointwise MLP per spectral layer
+  share_weight: !!bool False    # no weight sharing across spectral layers
+  ff_weight_norm: !!bool True
+  layer_norm: !!bool False
+  use_coords: !!bool True       # concatenate normalized (x, y) coordinate channels
+
+  # Autoregressive training, normalization & noise regularization
+  autoregressive_mode: one_step # first-order Markov (t -> t+1)
+  teacher_forcing: !!bool True  # ground-truth state at time t predicts t+1
+  normalize_inputs: !!bool True # per-variable input normalization
+  noise_scale: 1.0e-3           # small Gaussian noise perturbation during training
+
+  # Native training hyperparameters
+  epochs: 400
+  batch_size: 16
+  lr: 5.0e-5
+  lr_scheduler: cosine          # cosine annealing without restarts
+  weight_decay: 1.0e-6
+  grad_clip: 1.0
+
+  # Freezing flags
+  freeze_backbone: !!bool False
+  freeze_proj: !!bool False
+
+
+finetune: &finetune
+  <<: *basic_config
+  pretrained: !!bool True
+  pretrained_ckpt_path: '/home/hamda/PhD_Thesis/weights/FFNO_checkpoint.pt'
+  epochs: 100
+  batch_size: 16
+  lr: 1.0e-5
+  noise_scale: 0.0
+  freeze_backbone: !!bool False
+  freeze_proj: !!bool False
+
+
+frozen: &frozen
+  <<: *finetune
+  # Only input/output projection layers are trainable
+  freeze_backbone: !!bool True
+  freeze_proj: !!bool False
+
+
+less_frozen: &less_frozen
+  <<: *finetune
+  freeze_backbone: !!bool False
+  freeze_proj: !!bool False

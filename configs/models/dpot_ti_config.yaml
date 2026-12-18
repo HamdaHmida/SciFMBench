@@ -1,0 +1,73 @@
+basic_config: &basic_config
+  # Framework / logging settings
+  use_writer: !!bool True
+  pretrained: !!bool False
+  dataset: ns2d
+
+  # DPOT-Tiny architecture settings (from dpot_Ti.yaml)
+  img_size: 128                 # res
+  patch_size: 8
+  mixing_type: afno
+  in_channels: 4                # n_channels
+  out_channels: 4               # n_channels
+  in_timesteps: 10              # T_in expected by TimeAggregator
+  out_timesteps: 1              # T_bundle
+  n_blocks: 4
+  embed_dim: 512                # width (Ti: 512, S/M: 1024, L: 1536)
+  out_layer_dim: 32             # 32 for Ti/S/M, 128 for L
+  depth: 4                      # n_layers (Ti: 4, S: 6, M: 12, L: 24)
+  modes: 32
+  mlp_ratio: 1.0
+  n_cls: 12                     # n_class
+  normalize: !!bool False       # normalize: 0
+  act: gelu
+  time_agg: exp_mlp
+
+  # Native training hyperparameters
+  epochs: 500
+  warmup_epochs: 40
+  batch_size: 32
+  lr: 0.001
+  lr_method: cycle
+  step_size: 100
+  step_gamma: 0.5
+  noise_scale: 0.0005
+  T_ar: 1
+  use_ln: 1
+  grad_clip: 10000.0
+  beta1: 0.9
+  beta2: 0.9
+
+  # Freezing flags
+  freeze_backbone: !!bool False
+  freeze_patch_embed: !!bool False
+
+
+finetune: &finetune
+  <<: *basic_config
+  pretrained: !!bool True
+  pretrained_ckpt_path: '/home/hhmida/CFDAI/weights/model_Ti.pth'
+  load_components: ['all']
+  epochs: 200
+  warmup_epochs: 40
+  batch_size: 32
+  noise_scale: 0.0
+  freeze_backbone: !!bool False
+  freeze_patch_embed: !!bool False
+  train_paths: [['ns2d_cond_pda']]
+  test_paths: [['ns2d_cond_pda']]
+  ntrain_list: [[3100]]
+
+
+frozen: &frozen
+  <<: *finetune
+  # Only out_layer is trainable
+  freeze_backbone: !!bool True
+  freeze_patch_embed: !!bool True
+
+
+less_frozen: &less_frozen
+  <<: *finetune
+  # Only patch_embed + out_layer are trainable
+  freeze_backbone: !!bool True
+  freeze_patch_embed: !!bool False
